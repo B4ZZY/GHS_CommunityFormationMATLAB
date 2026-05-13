@@ -1,0 +1,269 @@
+%% Deaf Community Formation — Grid Simulation
+
+%{
+
+a town is represented a square grid of people
+an autosomal-recessive deafness gene is displayed every generation
+
+each person has one of these three geno/phenotypes:
+    WHITE: DD (2 dominant alleles): hearing
+    GREY: Dd (1 dom, 1 rec): hearing, deafness carrier
+    RED: dd (2 rec): deaf
+
+REPRODUCTION RULES:
+    every generation, a randomly assigned fraction of individuals reproduce (REPRO_RATE)
+    an individual seeks to increase their REWARD SCORE (detailed below)
+
+    % Deaf Person (dd):
+        option A: reproduce with a random nearby neighbour
+            reward = R_local
+            a standard, fixed reward to incentivise mating
+
+        option B: reproduce with the nearest deaf neighbour within
+            (SEEK_RADIUS) cells
+            reward = DEAF_BONUS - PENALTY * euclidean distance
+            deaf individuals are incentivised to reproduce with other deaf
+            individuals due to quality of life, but at the expense of making
+            lifestyle changes
+
+            if no deaf individual is in within (SEEK_RADIUS), then option A is
+            selected
+
+        whichever reward is higher determines the individual's reproductive
+        decision
+
+    % Hearing Person (DD, Dd):
+        always reproduces with a random nearby neighbour
+        the more carriers, the faster the deafness gene will spread
+
+    % SEEK_RADIUS acts as a hard cap. this is the limit by which a deaf person
+    will seek another deaf person. this results in clustering of communities. 
+
+    % when two individuals reproduce, their child replaces the parent in
+    the same cell. the mate's cell is unchanged. 
+
+    % the child's genotype is determined via simple Mendelian inheritance
+
+% NOTE I: The model DOES* wrap around edges 
+% NOTE II: model parameters are optimised to show clustering. it does not
+appear in every case. 
+
+%}
+
+
+
+
+clear; clc; close all;
+
+%% PARAMETERS
+% general 
+GRID = 100;           % grid size. larger grid results in clearer spacing. 
+N_GEN = 600;          % generations the sim runs for. higher generations emphasises spread/growth
+REPRO_RATE = 0.05;    % only 5% of cells reproduce per generation. controls speed of growth
+SEEK_RADIUS = 4;      % when a deaf person searches for a mate, they are blind beyond this cap.
+                      % smaller radius, smaller clusters form
+LOCAL_RADIUS = 3;     % for local mating, partner is chosen within this radius
+DELAY = 0.01;         % pause between frames (seconds)
+rng(42);              % sets a random number seed 
+
+% population initialisation
+DEAF_START = 0.01;    % fraction of population with (dd) alleles
+CARRIER_START = 0.03; % fraction of population with (Dd) alleles. more carriers, faster spread
+
+% rewards
+R_LOCAL = 2;          % fixed reward for local reproduction
+DEAF_BONUS = 7;       % positive reward for finding a deaf partner
+PENALTY = 4;          % negative cost, increased per cell of distance between partners
+                      % break-even = (deaf_bonus - r_local)/penalty = x cells
+                      % I.E. the distance until which a deaf partner is
+                      % favourable over a hearing partner
+                      % if the closest deaf person is further, the local
+                      % option is more rewarding
+
+
+%% ───────────────────────────────────────────────────────────────────
+
+fprintf('Break-even distance: %.1f cells\n',  (DEAF_BONUS-R_LOCAL)/PENALTY);
+fprintf('Seek radius cap:      %d cells\n\n', SEEK_RADIUS);
+
+
+% INITIALISE GRID ──────────────────────────────────────────────────
+grid_now = zeros(GRID);  % intialise a grid x grid sized matrix. every cell is 0 intiially.
+
+n_deaf = round(DEAF_START * GRID^2);  % finds raw number of deaf individuals (chosen fraction * grid size)
+n_carrier = round(CARRIER_START * GRID^2);  % same for raw number of carriers
+
+shuffled = randperm(GRID^2);  % generates row matrix called 'shuffled' of random numbers from 1 to 10,000
+
+% place dd alleles. set value at cell to 2
+grid_now(shuffled(1:n_deaf)) = 2;  % place first n deaf people into random index positions in grid_now 
+grid_now(shuffled(n_deaf+1:n_deaf+n_carrier)) = 1;  % place the next n carriers into random index positions in grid_now
+
+% display initial population numbers
+% (:) flattens grid into column. 
+% then print 'true' matches for 2, 1 and 0 assignments
+fprintf('Start: %d deaf (dd),  %d carriers (Dd),  %d hearing (DD)\n', ...
+    sum(grid_now(:)==2), sum(grid_now(:)==1), sum(grid_now(:)==0));
+
+
+% ALLELE TABLE ──────────────────────────────────────────────────────
+% reference for each of the three possible genotypes
+% used to draw a random allele from each parent
+
+allele_table = [0 0;   % DD: two D alleles
+                0 1;   % Dd: one of each
+                1 1];  % dd: two d alleles
+
+% COLOUR MAP ───────────────────────────────────────────────────────
+% define RGB colours to use for visualisation of each genotype
+
+cmap = [1.00 1.00 1.00;   % white — DD  (hearing)
+        0.60 0.60 0.60;   % grey  — Dd  (carrier)
+        0.85 0.10 0.10];  % red   — dd  (deaf)
+
+% open fig window at this position, set white backgroudn
+figure('Position', [150 80 660 640], 'Color', 'w');
+
+
+%% MAIN LOOP ────────────────────────────────────────────────────────
+for g = 1:N_GEN  % run loop for this number of generations
+
+    grid_next = grid_now;  % copy the previous grid, store as next
+
+    n_repro = round(REPRO_RATE * GRID^2);  % calculate raw number of reproducing individuals this generation (500)
+    repro_idx = randperm(GRID^2, n_repro);  % select 500 random unique cell indices from 1 to 10000
+
+    % loop over selected reproducing cells
+    for k = 1:n_repro
+
+        % convert an index to a row/col pair
+        [row, col] = ind2sub([GRID GRID], repro_idx(k));
+        % get this cell's genotype (0, 1, 2)
+        geno_A = grid_now(row, col);
+
+        % DEAF INDIVIDUAL: compare rewards ───────────────────────────────
+        % if this cell is deaf (dd)
+        if geno_A == 2
+
+            best_dist = Inf;  % initialise best distance
+            best_r = -1;  % initialise row/col to store nearest deaf partner
+            best_c = -1;
+
+            % scan the surrounding square window around the cell
+            for r2 = max(1,row-SEEK_RADIUS) : min(GRID,row+SEEK_RADIUS)
+                for c2 = max(1,col-SEEK_RADIUS) : min(GRID,col+SEEK_RADIUS)
+
+                    % check if cell is deaf AND 
+                    % is not the selected agent itself
+                    if grid_now(r2,c2)==2 && ~(r2==row && c2==col)
+                        d = sqrt((r2-row)^2 + (c2-col)^2);
+
+                        % calculate euclidean distance 
+                        % within seek rad, and is closer than best current option
+                        if d <= SEEK_RADIUS && d < best_dist 
+                            best_dist = d;  % update values
+                            best_r = r2;  
+                            best_c = c2;
+                        end
+                    end
+                end
+            end
+
+            % calculate reward for this deaf individual 
+            R_seek = DEAF_BONUS - PENALTY * best_dist;
+
+            % CRITICAL FOR CLUSTERING:
+            % if deaf partner is found
+            % AND seek reward beats local reward
+            % then read their genotype as geno b
+            if best_r > 0 && R_seek > R_LOCAL
+                geno_B = grid_now(best_r, best_c);
+
+            % otherwise, run local_mate function
+            else
+                geno_B = local_mate(grid_now, row, col, GRID, LOCAL_RADIUS);
+            end
+
+        % HEARING INDIVIDUAL: always local ───────────────────────────────
+        
+        % run local_mate for hearing individuals
+        else
+            geno_B = local_mate(grid_now, row, col, GRID, LOCAL_RADIUS);
+        end
+
+        % CALC MENDELIAN INHERITANCE ─────────────────────────────────────
+        % get allele from each parent
+        allele_A = allele_table(geno_A+1, randi(2));
+        allele_B = allele_table(geno_B+1, randi(2));
+
+        % child's genotype is the sum of two inherited alleles
+        % 0+0=0 (DD)
+        % 0+1=1 (Dd)
+        % 1+1=2 (dd)
+        % hence when two (dd) mate, their child is confirmed deaf too
+
+        % row, col is the parent's location. this cell is updated.
+        grid_next(row, col) = allele_A + allele_B;
+    end
+    
+    % update modified grid to 'now'
+    grid_now = grid_next;
+
+    % DISPLAY every 5 generations ──────────────────────────────────────
+    % draw very 5 gens for speed
+    if mod(g,5)==0 || g==1 || g==N_GEN
+        imagesc(grid_now, [0 2]);  
+        colormap(cmap);  % apply colour map
+        axis equal tight off;  % remove gridlines and whitespace
+
+        % count deaf cells (dd)
+        % display in graph title
+        n_dd = sum(grid_now(:)==2);
+        title(sprintf('Generation %d / %d     deaf (dd): %d  (%.1f%%)', ...
+              g, N_GEN, n_dd, n_dd/GRID^2*100), ...
+              'FontSize', 11, 'FontWeight', 'bold');
+        drawnow;  % force instant rendering
+        pause(DELAY);  
+    end
+end
+
+% display percentage of deaf / total 
+fprintf('Final deaf fraction: %.1f%%\n', sum(grid_now(:)==2)/GRID^2*100);
+
+
+%% LOCAL FUNCTION ───────────────────────────────────────────────────
+
+% take grid matrix, position, grid size, radius
+% return genotype
+
+function geno = local_mate(grid, row, col, GRID, radius)
+    % init empty list of candidate neighbours for local mating
+    pool = [];
+
+    % scan square neighbourhood
+    for r2 = row-radius : row+radius
+        for c2 = col-radius : col+radius
+            if r2==row && c2==col, continue; end
+
+            % exclude cells outside circular radius
+            if sqrt((r2-row)^2+(c2-col)^2) <= radius
+
+                % wrap around edges
+                wr = mod(r2-1,GRID)+1;
+                wc = mod(c2-1,GRID)+1;
+
+                % append this neighbour's genotype to candidate pool
+                pool(end+1) = grid(wr,wc);
+            end
+        end
+    end
+
+    % if no local neighbours are found, pick random cell anywhere
+    if isempty(pool)
+        geno = grid(randi(GRID), randi(GRID));
+
+    % if there are candidates, select random genotype from pool
+    else
+        geno = pool(randi(length(pool)));
+    end
+end
